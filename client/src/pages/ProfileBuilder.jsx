@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, X, Save } from 'lucide-react';
 import AppLayout from '../components/AppLayout';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import api from '../services/api';
 
 const SUGGESTED_SKILLS = [
@@ -16,42 +16,28 @@ const SUGGESTED_INTERESTS = [
   'UI/UX Engineering', 'Backend Systems'
 ];
 
-export default function ProfileBuilder() {
-  const { dbUser, refreshProfile } = useAuth();
-  const navigate = useNavigate();
+function ProfileForm({ dbUser, refreshProfile, navigate }) {
+  const [degree, setDegree] = useState(dbUser?.education?.degree || 'B.E. / B.Tech');
+  const [branch, setBranch] = useState(dbUser?.education?.branch || '');
+  const [yearOfStudy, setYearOfStudy] = useState(dbUser?.education?.yearOfStudy || '3rd Year');
+  const [college, setCollege] = useState(dbUser?.education?.college || '');
 
-  const [degree, setDegree] = useState('B.E. / B.Tech');
-  const [branch, setBranch] = useState('');
-  const [yearOfStudy, setYearOfStudy] = useState('3rd Year');
-  const [college, setCollege] = useState('');
-
-  const [skills, setSkills] = useState([]);
+  const [skills, setSkills] = useState(dbUser?.skills || []);
   const [skillInput, setSkillInput] = useState('');
   const [skillLevel, setSkillLevel] = useState('Intermediate');
 
-  const [interests, setInterests] = useState([]);
-  const [targetRole, setTargetRole] = useState('');
-  const [careerGoal, setCareerGoal] = useState('');
-  const [experienceLevel, setExperienceLevel] = useState('Student / Fresher');
-  const [weeklyHoursAvailable, setWeeklyHoursAvailable] = useState(10);
+  const [interests, setInterests] = useState(dbUser?.interests || []);
+  const [targetRole, setTargetRole] = useState(dbUser?.targetRole || '');
+  const [careerGoal, setCareerGoal] = useState(dbUser?.careerGoal || '');
+  const [experienceLevel, setExperienceLevel] = useState(
+    dbUser?.experienceLevel || 'Student / Fresher'
+  );
+  const [weeklyHoursAvailable, setWeeklyHoursAvailable] = useState(
+    dbUser?.weeklyHoursAvailable || 10
+  );
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-
-  useEffect(() => {
-    if (dbUser) {
-      setDegree(dbUser.education?.degree || 'B.E. / B.Tech');
-      setBranch(dbUser.education?.branch || '');
-      setYearOfStudy(dbUser.education?.yearOfStudy || '3rd Year');
-      setCollege(dbUser.education?.college || '');
-      setSkills(dbUser.skills || []);
-      setInterests(dbUser.interests || []);
-      setTargetRole(dbUser.targetRole || '');
-      setCareerGoal(dbUser.careerGoal || '');
-      setExperienceLevel(dbUser.experienceLevel || 'Student / Fresher');
-      setWeeklyHoursAvailable(dbUser.weeklyHoursAvailable || 10);
-    }
-  }, [dbUser]);
 
   const addSkill = (skillName, level = skillLevel) => {
     const clean = skillName.trim();
@@ -106,11 +92,7 @@ export default function ProfileBuilder() {
   };
 
   return (
-    <AppLayout
-      title="Student Career Profile"
-      subtitle="Calibrate your academic background, technical stack, and weekly learning bandwidth"
-    >
-      <div className="max-w-3xl">
+    <div className="max-w-3xl">
         {error && (
           <div className="mb-6 p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm">
             {error}
@@ -277,7 +259,7 @@ export default function ProfileBuilder() {
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
               <div>
                 <label className="block text-xs text-zinc-400 mb-1.5">Target Role (Optional)</label>
                 <input
@@ -287,6 +269,18 @@ export default function ProfileBuilder() {
                   placeholder="e.g. Full-Stack Developer, AI Engineer"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-white text-sm focus:border-violet-500 focus:outline-none"
                 />
+              </div>
+              <div>
+                <label className="block text-xs text-zinc-400 mb-1.5">Experience Level</label>
+                <select
+                  value={experienceLevel}
+                  onChange={(e) => setExperienceLevel(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-white text-sm focus:border-violet-500 focus:outline-none"
+                >
+                  <option>Student / Fresher</option>
+                  <option>Internship Experience</option>
+                  <option>0-2 Years Experience</option>
+                </select>
               </div>
               <div>
                 <label className="block text-xs text-zinc-400 mb-1.5">
@@ -325,6 +319,24 @@ export default function ProfileBuilder() {
           </button>
         </form>
       </div>
+  );
+}
+
+export default function ProfileBuilder() {
+  const { dbUser, refreshProfile } = useAuth();
+  const navigate = useNavigate();
+
+  return (
+    <AppLayout
+      title="Student Career Profile"
+      subtitle="Calibrate your academic background, technical stack, and weekly learning bandwidth"
+    >
+      <ProfileForm
+        key={dbUser?._id || 'loading'}
+        dbUser={dbUser}
+        refreshProfile={refreshProfile}
+        navigate={navigate}
+      />
     </AppLayout>
   );
 }

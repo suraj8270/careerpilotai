@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef } from 'react';
+import { useEffect, useState, lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import {
@@ -26,55 +26,37 @@ import {
   LineChart,
   Line
 } from 'recharts';
-import { AuthProvider, useAuth } from './context/AuthContext';
+import { AuthProvider } from './context/AuthContext';
+import { useAuth } from './context/useAuth';
 import ProtectedRoute from './components/ProtectedRoute';
 import AppLayout from './components/AppLayout';
-import Login from './pages/Login';
-import Register from './pages/Register';
-import ProfileBuilder from './pages/ProfileBuilder';
-import MentorChat from './pages/MentorChat';
-import ResumeAnalyzer from './pages/ResumeAnalyzer';
-import MockInterview from './pages/MockInterview';
+import CursorOrb from './components/CursorOrb';
 import api from './services/api';
+
+const Login = lazy(() => import('./pages/Login'));
+const Register = lazy(() => import('./pages/Register'));
+const ProfileBuilder = lazy(() => import('./pages/ProfileBuilder'));
+const MentorChat = lazy(() => import('./pages/MentorChat'));
+const ResumeAnalyzer = lazy(() => import('./pages/ResumeAnalyzer'));
+const MockInterview = lazy(() => import('./pages/MockInterview'));
+
+function RouteLoader() {
+  return (
+    <div className="min-h-screen flex items-center justify-center canvas-60 text-[#F4EDE0]">
+      <div className="flex flex-col items-center gap-3">
+        <div className="w-9 h-9 border-[3px] border-[#FF6B5B] border-t-transparent rounded-full animate-spin" />
+        <p className="text-xs tracking-wide text-[#F4EDE0]/70">Loading workspace...</p>
+      </div>
+    </div>
+  );
+}
 
 function Landing() {
   const { firebaseUser } = useAuth();
-  const orbRef = useRef(null);
-
-  useEffect(() => {
-    const orb = orbRef.current;
-    if (!orb) return;
-
-    let targetX = window.innerWidth * 0.5;
-    let targetY = window.innerHeight * 0.4;
-    let currentX = targetX;
-    let currentY = targetY;
-    let rafId;
-
-    const onMove = (e) => {
-      targetX = e.clientX;
-      targetY = e.clientY;
-    };
-
-    const animate = () => {
-      currentX += (targetX - currentX) * 0.12;
-      currentY += (targetY - currentY) * 0.12;
-      orb.style.transform = `translate3d(${currentX - 280}px, ${currentY - 280}px, 0)`;
-      rafId = requestAnimationFrame(animate);
-    };
-
-    window.addEventListener('mousemove', onMove, { passive: true });
-    rafId = requestAnimationFrame(animate);
-
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      cancelAnimationFrame(rafId);
-    };
-  }, []);
 
   return (
     <div className="canvas-60 text-[#F4EDE0] flex flex-col justify-between overflow-hidden">
-      <div ref={orbRef} className="cursor-orb" />
+      <CursorOrb initialYRatio={0.4} />
       <div className="fluted-overlay" />
 
       <div className="relative z-10 min-h-screen flex flex-col justify-between px-6 sm:px-12 py-6">
@@ -129,7 +111,7 @@ function Landing() {
                 {firebaseUser ? 'Launch Command Center' : 'Start your analysis'} ↗
               </Link>
               <Link
-                to="/login"
+                to={firebaseUser ? '/dashboard' : '/login'}
                 className="text-xs sm:text-sm font-medium text-[#F4EDE0]/85 hover:text-white transition"
               >
                 Explore AI suite ↗
@@ -235,19 +217,25 @@ function Dashboard() {
   const [aiError, setAiError] = useState('');
 
   useEffect(() => {
+    let cancelled = false;
     const fetchDashboardData = async () => {
       try {
         const [latestRes, historyRes] = await Promise.all([
           api.get('/ai/latest'),
           api.get('/ai/interview/history')
         ]);
-        if (latestRes.data.analysis) setAnalysis(latestRes.data.analysis);
-        if (historyRes.data.sessions) setInterviewHistory(historyRes.data.sessions);
+        if (!cancelled) {
+          if (latestRes.data.analysis) setAnalysis(latestRes.data.analysis);
+          if (historyRes.data.sessions) setInterviewHistory(historyRes.data.sessions);
+        }
       } catch (err) {
         console.error('Could not load dashboard data:', err);
       }
     };
     if (firebaseUser) fetchDashboardData();
+    return () => {
+      cancelled = true;
+    };
   }, [firebaseUser]);
 
   const handleRunAnalysis = async () => {
@@ -265,6 +253,13 @@ function Dashboard() {
 
   const handleTogglePhase = async (phaseIndex) => {
     if (!analysis?._id) return;
+    const previous = analysis;
+    setAnalysis({
+      ...analysis,
+      recommendedRoadmap: analysis.recommendedRoadmap.map((step, i) =>
+        i === phaseIndex ? { ...step, completed: !step.completed } : step
+      )
+    });
     try {
       const { data } = await api.patch('/ai/roadmap/toggle', {
         analysisId: analysis._id,
@@ -272,6 +267,7 @@ function Dashboard() {
       });
       setAnalysis(data.analysis);
     } catch (err) {
+      setAnalysis(previous);
       console.error('Failed to update roadmap milestone:', err);
     }
   };
@@ -285,12 +281,12 @@ function Dashboard() {
       `\n## Top Career Matches`,
       ...(analysis.careerMatches || []).map(
         (m, i) =>
-          `### ${i + 1}. ${m.roleTitle} (${m.matchScore}% Fit)\n- **Why It Fits:** ${m.whyItFits}\n- **Matched Skills:** ${m.matchedSkills.join(', ')}\n- **Skill Gaps:** ${m.missingSkills.join(', ')}\n- **Compensation:** ${m.averageSalaryRange}`
+          `### ${i + 1}. ${m.roleTitle} (${m.matchScore}% Fit)\n- **Why It Fits:** ${m.whyItFits}\n- **Matched Skills:** ${(m.matchedSkills || []).join(', ')}\n- **Skill Gaps:** ${(m.missingSkills || []).join(', ')}\n- **Compensation:** ${m.averageSalaryRange || 'N/A'}`
       ),
       `\n## Learning Roadmap`,
       ...(analysis.recommendedRoadmap || []).map(
         (r) =>
-          `- [${r.completed ? 'x' : ' '}] **${r.phase}** (${r.duration}): ${r.focusTopics.join(', ')} — *Capstone:* ${r.projectIdea}`
+          `- [${r.completed ? 'x' : ' '}] **${r.phase}** (${r.duration}): ${(r.focusTopics || []).join(', ')} — *Capstone:* ${r.projectIdea}`
       )
     ];
 
@@ -313,10 +309,13 @@ function Dashboard() {
     score: s.level === 'Advanced' ? 95 : s.level === 'Intermediate' ? 70 : 45
   }));
 
-  const roleBarData = (analysis?.careerMatches || []).map((m) => ({
-    role: m.roleTitle.length > 18 ? m.roleTitle.slice(0, 18) + '…' : m.roleTitle,
-    fit: m.matchScore
-  }));
+  const roleBarData = (analysis?.careerMatches || []).map((m) => {
+    const title = m.roleTitle || 'Role';
+    return {
+      role: title.length > 18 ? title.slice(0, 18) + '…' : title,
+      fit: m.matchScore
+    };
+  });
 
   const interviewTrendData = [...interviewHistory]
     .reverse()
@@ -439,10 +438,10 @@ function Dashboard() {
         )}
 
         {/* Recharts Visual Analytics Row */}
-        {(skillRadarData.length > 0 || roleBarData.length > 0 || interviewTrendData.length > 0) && (
+        {(skillRadarData.length >= 3 || roleBarData.length > 0 || interviewTrendData.length > 0) && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
             {skillRadarData.length >= 3 && (
-              <motion.div whileHover={{ y: -4 }} className="glass-card rounded-3xl p-5">
+              <motion.div whileHover={{ y: -4 }} className="glass-card rounded-3xl p-5 min-w-0">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F4EDE0]/75 mb-2">
                   Skill Stack Radar
                 </h3>
@@ -468,7 +467,7 @@ function Dashboard() {
             )}
 
             {roleBarData.length > 0 && (
-              <motion.div whileHover={{ y: -4 }} className="glass-card rounded-3xl p-5">
+              <motion.div whileHover={{ y: -4 }} className="glass-card rounded-3xl p-5 min-w-0">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F4EDE0]/75 mb-2">
                   Career Fit Comparison (%)
                 </h3>
@@ -498,7 +497,7 @@ function Dashboard() {
               </motion.div>
             )}
 
-            <motion.div whileHover={{ y: -4 }} className="glass-card rounded-3xl p-5 flex flex-col justify-between">
+            <motion.div whileHover={{ y: -4 }} className="glass-card rounded-3xl p-5 min-w-0 flex flex-col justify-between">
               <div className="flex items-center justify-between mb-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-[#F4EDE0]/75">
                   Mock Interview Trend
@@ -554,7 +553,7 @@ function Dashboard() {
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
                 {analysis.careerMatches?.map((match, idx) => (
                   <motion.div
-                    key={match.roleTitle}
+                    key={`${match.roleTitle}-${idx}`}
                     whileHover={{ y: -5 }}
                     className="glass-card rounded-3xl p-6 flex flex-col justify-between space-y-4"
                   >
@@ -632,7 +631,7 @@ function Dashboard() {
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                 {analysis.recommendedRoadmap?.map((step, idx) => (
                   <motion.div
-                    key={step.phase}
+                    key={`${step.phase}-${idx}`}
                     whileHover={{ y: -4 }}
                     onClick={() => handleTogglePhase(idx)}
                     className={`cursor-pointer rounded-3xl p-6 space-y-3 transition ${
@@ -702,52 +701,54 @@ export default function App() {
   return (
     <AuthProvider>
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Landing />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route
-            path="/dashboard"
-            element={
-              <ProtectedRoute>
-                <Dashboard />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/profile"
-            element={
-              <ProtectedRoute>
-                <ProfileBuilder />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/mentor"
-            element={
-              <ProtectedRoute>
-                <MentorChat />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/resume"
-            element={
-              <ProtectedRoute>
-                <ResumeAnalyzer />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/interview"
-            element={
-              <ProtectedRoute>
-                <MockInterview />
-              </ProtectedRoute>
-            }
-          />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <Suspense fallback={<RouteLoader />}>
+          <Routes>
+            <Route path="/" element={<Landing />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            <Route
+              path="/dashboard"
+              element={
+                <ProtectedRoute>
+                  <Dashboard />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/profile"
+              element={
+                <ProtectedRoute>
+                  <ProfileBuilder />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/mentor"
+              element={
+                <ProtectedRoute>
+                  <MentorChat />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/resume"
+              element={
+                <ProtectedRoute>
+                  <ResumeAnalyzer />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/interview"
+              element={
+                <ProtectedRoute>
+                  <MockInterview />
+                </ProtectedRoute>
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
       </BrowserRouter>
     </AuthProvider>
   );

@@ -9,7 +9,8 @@ import {
   analyzeResumeText,
   analyzeJobDescription,
   generateInterviewQuestion,
-  evaluateInterviewAnswer
+  evaluateInterviewAnswer,
+  generateResumeContent
 } from '../services/geminiService.js';
 
 export const runCareerAnalysis = async (req, res, next) => {
@@ -67,6 +68,10 @@ export const getLatestAnalysis = async (req, res, next) => {
 export const toggleRoadmapStep = async (req, res, next) => {
   try {
     const { analysisId, phaseIndex } = req.body;
+    if (!analysisId || !Number.isInteger(phaseIndex) || phaseIndex < 0) {
+      return res.status(400).json({ success: false, message: 'Invalid roadmap phase request' });
+    }
+
     const analysis = await CareerAnalysis.findOne({
       _id: analysisId,
       firebaseUid: req.user.uid
@@ -78,6 +83,7 @@ export const toggleRoadmapStep = async (req, res, next) => {
 
     analysis.recommendedRoadmap[phaseIndex].completed =
       !analysis.recommendedRoadmap[phaseIndex].completed;
+    analysis.markModified('recommendedRoadmap');
     await analysis.save();
 
     res.json({ success: true, analysis });
@@ -101,23 +107,33 @@ export const getChatSessions = async (req, res, next) => {
 export const saveChatSession = async (req, res, next) => {
   try {
     const { sessionId, title, messages } = req.body;
+    const sanitizedMessages = Array.isArray(messages)
+      ? messages.filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
+      : [];
+    if (sanitizedMessages.length === 0) {
+      return res.status(400).json({ success: false, message: 'Messages array is required' });
+    }
+
     const user = await User.findOne({ firebaseUid: req.user.uid });
     if (!user) return res.status(404).json({ success: false, message: 'User not found' });
 
     if (sessionId) {
       const updated = await ChatSession.findOneAndUpdate(
         { _id: sessionId, firebaseUid: req.user.uid },
-        { title: title || 'Career Coaching', messages },
-        { new: true }
+        { ...(title ? { title } : {}), messages: sanitizedMessages },
+        { new: true, runValidators: true }
       );
+      if (!updated) {
+        return res.status(404).json({ success: false, message: 'Chat session not found' });
+      }
       return res.json({ success: true, session: updated });
     }
 
     const created = await ChatSession.create({
       userId: user._id,
       firebaseUid: req.user.uid,
-      title: title || messages[0]?.content?.slice(0, 42) || 'New Session',
-      messages
+      title: title || sanitizedMessages[0]?.content?.slice(0, 42) || 'New Session',
+      messages: sanitizedMessages
     });
 
     res.status(201).json({ success: true, session: created });
@@ -192,15 +208,27 @@ export const mentorChatStream = async (req, res) => {
       latestAnalysis,
       messages,
       onChunk: (textChunk) => {
-        res.write(`data: ${JSON.stringify({ text: textChunk })}\n\n`);
+        if (!res.writableEnded) {
+          res.write(`data: ${JSON.stringify({ text: textChunk })}\n\n`);
+        }
       }
     });
 
-    res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
-    res.end();
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ done: true })}\n\n`);
+      res.end();
+    }
   } catch (error) {
-    res.write(`data: ${JSON.stringify({ error: error.message || 'Streaming failed' })}\n\n`);
-    res.end();
+    if (!res.headersSent) {
+      return res.status(500).json({
+        success: false,
+        message: error.message || 'Streaming failed'
+      });
+    }
+    if (!res.writableEnded) {
+      res.write(`data: ${JSON.stringify({ error: error.message || 'Streaming failed' })}\n\n`);
+      res.end();
+    }
   }
 };
 
@@ -321,12 +349,14 @@ export const gradeMockAnswer = async (req, res, next) => {
       userAnswer
     });
 
+    const numericScore = Math.min(10, Math.max(0, Number(evaluation.score) || 0));
+
     const roundEntry = {
       question,
       focusArea: focusArea || '',
       difficulty: difficulty || 'Medium',
       userAnswer,
-      score: evaluation.score,
+      score: numericScore,
       verdict: evaluation.verdict,
       whatWentWell: evaluation.whatWentWell || [],
       missingPoints: evaluation.missingPoints || [],
@@ -340,7 +370,7 @@ export const gradeMockAnswer = async (req, res, next) => {
 
     if (session) {
       session.rounds.push(roundEntry);
-      const total = session.rounds.reduce((acc, r) => acc + r.score, 0);
+      const total = session.rounds.reduce((acc, r) => acc + (Number(r.score) || 0), 0);
       session.averageScore = Number((total / session.rounds.length).toFixed(1));
       await session.save();
     } else {
@@ -349,7 +379,7 @@ export const gradeMockAnswer = async (req, res, next) => {
         firebaseUid: req.user.uid,
         roleTitle: roleTitle || 'Software Engineer',
         interviewType,
-        averageScore: evaluation.score,
+        averageScore: numericScore,
         rounds: [roundEntry]
       });
     }
@@ -366,6 +396,27 @@ export const getInterviewHistory = async (req, res, next) => {
       .sort({ createdAt: -1 })
       .limit(12);
     res.json({ success: true, sessions });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const generateResumeEnhancement = async (req, res, next) => {
+  try {
+    const { type, targetRole, draftText } = req.body;
+    const user = await User.findOne({ firebaseUid: req.user.uid });
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User profile not found' });
+    }
+
+    const aiResult = await generateResumeContent({
+      type: type || 'summary',
+      userProfile: user,
+      targetRole,
+      draftText
+    });
+
+    res.json({ success: true, result: aiResult });
   } catch (error) {
     next(error);
   }

@@ -13,7 +13,8 @@ import {
   matchJobDescription,
   getMockQuestion,
   gradeMockAnswer,
-  getInterviewHistory
+  getInterviewHistory,
+  generateResumeEnhancement
 } from '../controllers/aiController.js';
 
 const router = express.Router();
@@ -29,6 +30,7 @@ router.post('/chat', verifyFirebaseToken, mentorChat);
 router.post('/chat/stream', verifyFirebaseToken, mentorChatStream);
 
 router.post('/resume-review', verifyFirebaseToken, reviewResume);
+router.post('/resume-generate', verifyFirebaseToken, generateResumeEnhancement);
 router.post('/job-match', verifyFirebaseToken, matchJobDescription);
 
 router.get('/interview/history', verifyFirebaseToken, getInterviewHistory);

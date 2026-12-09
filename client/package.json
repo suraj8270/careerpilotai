@@ -13,6 +13,7 @@
     "axios": "^1.22.0",
     "firebase": "^13.4.0",
     "framer-motion": "^15.0.1",
+    "jspdf": "^4.2.1",
     "lucide-react": "^1.88.0",
     "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",

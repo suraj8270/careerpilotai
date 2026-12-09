@@ -17,6 +17,7 @@ const userSchema = new mongoose.Schema(
     firebaseUid: { type: String, required: true, unique: true, index: true },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     name: { type: String, required: true, trim: true },
+    photoURL: { type: String, default: '' },
     education: {
       degree: { type: String, default: '' },
       branch: { type: String, default: '' },

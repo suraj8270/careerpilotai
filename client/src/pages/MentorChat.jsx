@@ -1,7 +1,7 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useMemo } from 'react';
 import { Send, Sparkles, Plus, Trash2, MessageSquare } from 'lucide-react';
 import AppLayout from '../components/AppLayout';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import api from '../services/api';
 
 const QUICK_PROMPTS = [
@@ -10,21 +10,25 @@ const QUICK_PROMPTS = [
   'What is my #1 skill bottleneck right now?'
 ];
 
+const buildInitialGreeting = (name) => ({
+  role: 'assistant',
+  content: `Hey ${name?.split(' ')[0] || 'there'}! What would you like to focus on today—projects, resume, or interview prep?`
+});
+
 export default function MentorChat() {
   const { dbUser, firebaseUser } = useAuth();
-  const initialGreeting = {
-    role: 'assistant',
-    content: `Hey ${dbUser?.name?.split(' ')[0] || 'there'}! What would you like to focus on today—projects, resume, or interview prep?`
-  };
-
   const [sessions, setSessions] = useState([]);
   const [activeSessionId, setActiveSessionId] = useState(null);
-  const [messages, setMessages] = useState([initialGreeting]);
+  const [customMessages, setCustomMessages] = useState(null);
+  const messages = useMemo(
+    () => customMessages ?? [buildInitialGreeting(dbUser?.name)],
+    [customMessages, dbUser?.name]
+  );
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
   const bottomRef = useRef(null);
 
-  const loadSessions = async () => {
+  const refreshSessions = async () => {
     try {
       const { data } = await api.get('/ai/chats');
       if (data.sessions) setSessions(data.sessions);
@@ -34,7 +38,21 @@ export default function MentorChat() {
   };
 
   useEffect(() => {
-    loadSessions();
+    let cancelled = false;
+    const fetchSessions = async () => {
+      try {
+        const { data } = await api.get('/ai/chats');
+        if (!cancelled && data.sessions) {
+          setSessions(data.sessions);
+        }
+      } catch (err) {
+        console.error('Failed to load chat sessions:', err);
+      }
+    };
+    fetchSessions();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -42,36 +60,45 @@ export default function MentorChat() {
   }, [messages]);
 
   const startNewChat = () => {
+    if (sending) return;
     setActiveSessionId(null);
-    setMessages([initialGreeting]);
+    setCustomMessages(null);
   };
 
   const selectSession = (session) => {
+    if (sending) return;
     setActiveSessionId(session._id);
-    setMessages(session.messages?.length ? session.messages : [initialGreeting]);
+    setCustomMessages(
+      session.messages?.length ? session.messages : [buildInitialGreeting(dbUser?.name)]
+    );
   };
 
   const handleDeleteSession = async (e, id) => {
     e.stopPropagation();
+    if (sending) return;
     try {
       await api.delete(`/ai/chats/${id}`);
       if (activeSessionId === id) startNewChat();
-      loadSessions();
+      refreshSessions();
     } catch (err) {
       console.error('Failed to delete session:', err);
     }
   };
 
-  const persistSession = async (finalMessages) => {
+  const persistSession = async (finalMessages, targetSessionId) => {
     try {
-      const firstUserMsg = finalMessages.find((m) => m.role === 'user');
+      const validMessages = finalMessages.filter(
+        (m) => m && typeof m.content === 'string' && m.content.trim().length > 0
+      );
+      if (validMessages.length === 0) return;
+      const firstUserMsg = validMessages.find((m) => m.role === 'user');
       const { data } = await api.post('/ai/chats', {
-        sessionId: activeSessionId,
+        sessionId: targetSessionId,
         title: firstUserMsg ? firstUserMsg.content.slice(0, 42) : 'Career Session',
-        messages: finalMessages
+        messages: validMessages
       });
       if (data.session?._id) setActiveSessionId(data.session._id);
-      loadSessions();
+      refreshSessions();
     } catch (err) {
       console.error('Failed to persist chat session:', err);
     }
@@ -81,13 +108,40 @@ export default function MentorChat() {
     const clean = (textToSend ?? input).trim();
     if (!clean || sending) return;
 
+    const targetSessionId = activeSessionId;
     const userMsg = { role: 'user', content: clean };
     const updatedMessages = [...messages, userMsg];
-    setMessages([...updatedMessages, { role: 'assistant', content: '' }]);
+    setCustomMessages([...updatedMessages, { role: 'assistant', content: '' }]);
     setInput('');
     setSending(true);
 
     let streamedReply = '';
+
+    const processSseEvent = (rawEvent) => {
+      const dataLines = rawEvent
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith('data: '))
+        .map((line) => line.slice(6));
+
+      if (dataLines.length === 0) return;
+
+      const payload = JSON.parse(dataLines.join('\n'));
+      if (payload.error) throw new Error(payload.error);
+
+      if (payload.text) {
+        streamedReply += payload.text;
+        setCustomMessages((prev) => {
+          const base = prev ?? updatedMessages;
+          const copy = [...base];
+          const lastIdx = copy.length - 1;
+          copy[lastIdx] = {
+            ...copy[lastIdx],
+            content: streamedReply
+          };
+          return copy;
+        });
+      }
+    };
 
     try {
       const token = await firebaseUser?.getIdToken();
@@ -103,7 +157,14 @@ export default function MentorChat() {
       });
 
       if (!response.ok || !response.body) {
-        throw new Error('Failed to connect to AI Mentor stream.');
+        let errMsg = 'Failed to connect to AI Mentor stream.';
+        try {
+          const errData = await response.json();
+          if (errData?.message) errMsg = errData.message;
+        } catch {
+          // ignore non-JSON error body
+        }
+        throw new Error(errMsg);
       }
 
       const reader = response.body.getReader();
@@ -112,38 +173,33 @@ export default function MentorChat() {
 
       while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (value) {
+          buffer += decoder.decode(value, { stream: !done });
+        }
+        if (done) {
+          buffer += decoder.decode();
+        }
 
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split('\n\n');
-        buffer = events.pop() || '';
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = done ? '' : events.pop() || '';
 
         for (const event of events) {
-          if (!event.startsWith('data: ')) continue;
-          const payload = JSON.parse(event.slice(6));
-
-          if (payload.error) throw new Error(payload.error);
-
-          if (payload.text) {
-            streamedReply += payload.text;
-            setMessages((prev) => {
-              const copy = [...prev];
-              const lastIdx = copy.length - 1;
-              copy[lastIdx] = {
-                ...copy[lastIdx],
-                content: streamedReply
-              };
-              return copy;
-            });
+          if (event.trim()) {
+            processSseEvent(event);
           }
         }
+
+        if (done) break;
       }
 
-      const completedThread = [...updatedMessages, { role: 'assistant', content: streamedReply }];
-      await persistSession(completedThread);
+      if (streamedReply.trim()) {
+        const completedThread = [...updatedMessages, { role: 'assistant', content: streamedReply }];
+        await persistSession(completedThread, targetSessionId);
+      }
     } catch (err) {
-      setMessages((prev) => {
-        const copy = [...prev];
+      setCustomMessages((prev) => {
+        const base = prev ?? updatedMessages;
+        const copy = [...base];
         copy[copy.length - 1] = {
           role: 'assistant',
           content: err.message || 'Sorry, I encountered an error. Please try again.'
@@ -202,7 +258,7 @@ export default function MentorChat() {
         </aside>
 
         {/* Active Chat Stream */}
-        <div className="lg:col-span-9 flex flex-col gap-3 h-full">
+        <div className="lg:col-span-9 flex flex-col gap-3 h-full min-h-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap gap-2">
               {QUICK_PROMPTS.map((q) => (

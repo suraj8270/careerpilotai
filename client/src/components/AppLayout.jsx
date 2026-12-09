@@ -1,5 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import CursorOrb from './CursorOrb';
 import {
   LayoutGrid,
   BotMessageSquare,
@@ -10,7 +11,7 @@ import {
   Menu,
   X
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 
 const NAV_ITEMS = [
   { label: 'Overview', path: '/dashboard', icon: LayoutGrid },
@@ -20,55 +21,26 @@ const NAV_ITEMS = [
   { label: 'Skill Profile', path: '/profile', icon: UserCog }
 ];
 
-export default function AppLayout({ children }) {
+export default function AppLayout({ children, title, subtitle }) {
   const { dbUser, firebaseUser, logout } = useAuth();
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = useState(false);
-  const orbRef = useRef(null);
-
-  useEffect(() => {
-    const orb = orbRef.current;
-    if (!orb) return;
-
-    let targetX = window.innerWidth * 0.5;
-    let targetY = window.innerHeight * 0.35;
-    let currentX = targetX;
-    let currentY = targetY;
-    let rafId;
-
-    const onMove = (e) => {
-      targetX = e.clientX;
-      targetY = e.clientY;
-    };
-
-    const animate = () => {
-      currentX += (targetX - currentX) * 0.12;
-      currentY += (targetY - currentY) * 0.12;
-      orb.style.transform = `translate3d(${currentX - 280}px, ${currentY - 280}px, 0)`;
-      rafId = requestAnimationFrame(animate);
-    };
-
-    window.addEventListener('mousemove', onMove, { passive: true });
-    rafId = requestAnimationFrame(animate);
-
-    return () => {
-      window.removeEventListener('mousemove', onMove);
-      cancelAnimationFrame(rafId);
-    };
-  }, []);
 
   const displayName = dbUser?.name || firebaseUser?.displayName || 'Student';
-  const initials = displayName
-    .split(' ')
-    .map((n) => n[0])
-    .join('')
-    .toUpperCase()
-    .slice(0, 2);
+  const initials =
+    displayName
+      .trim()
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((n) => n[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 2) || 'S';
 
   return (
     <div className="canvas-60 text-[#F4EDE0] flex flex-col">
-      {/* Layer 0: 60fps GPU-Accelerated Coral/Cream Glow Orb */}
-      <div ref={orbRef} className="cursor-orb" />
+      {/* Layer 0: GPU-Accelerated Coral/Cream Glow Orb (animates only on pointer move) */}
+      <CursorOrb initialYRatio={0.35} />
 
       {/* Layer 1: Architectural Vertical Fluted Glass Ribs */}
       <div className="fluted-overlay" />
@@ -161,7 +133,19 @@ export default function AppLayout({ children }) {
           )}
         </header>
 
-        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-6">{children}</main>
+        <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-6">
+          {(title || subtitle) && (
+            <div className="mb-6 space-y-1">
+              {title && (
+                <h1 className="text-2xl sm:text-3xl font-medium text-[#F4EDE0]">{title}</h1>
+              )}
+              {subtitle && (
+                <p className="text-xs sm:text-sm text-[#F4EDE0]/70">{subtitle}</p>
+              )}
+            </div>
+          )}
+          {children}
+        </main>
       </div>
     </div>
   );

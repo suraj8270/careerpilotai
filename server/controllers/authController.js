@@ -3,19 +3,60 @@ import User from '../models/User.js';
 export const syncUser = async (req, res, next) => {
   try {
     const { uid, email, name, picture } = req.user;
-    const customName = req.body?.name?.trim();
+    const customName = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
+
+    if (!email) {
+      return res.status(400).json({
+        success: false,
+        message: 'Authenticated account must include an email address'
+      });
+    }
+
+    const normalizedEmail = email.toLowerCase().trim();
+    const resolvedName = customName || name || 'Student';
 
     let user = await User.findOne({ firebaseUid: uid });
 
     if (!user) {
-      user = await User.create({
-        firebaseUid: uid,
-        email,
-        name: customName || name,
-        photoURL: picture || ''
-      });
-    } else if (customName && user.name !== customName) {
-      user.name = customName;
+      try {
+        user = await User.findOneAndUpdate(
+          { firebaseUid: uid },
+          {
+            $setOnInsert: {
+              firebaseUid: uid,
+              email: normalizedEmail,
+              name: resolvedName,
+              photoURL: picture || ''
+            }
+          },
+          { new: true, upsert: true, runValidators: true }
+        );
+      } catch (err) {
+        if (err?.code === 11000) {
+          user = await User.findOne({ firebaseUid: uid });
+          if (!user) {
+            // Re-link existing email record if Firebase UID changed for the same verified email
+            user = await User.findOneAndUpdate(
+              { email: normalizedEmail },
+              {
+                $set: {
+                  firebaseUid: uid,
+                  name: resolvedName,
+                  ...(picture ? { photoURL: picture } : {})
+                }
+              },
+              { new: true, runValidators: true }
+            );
+          }
+        } else {
+          throw err;
+        }
+      }
+    }
+
+    if (user && ((customName && user.name !== customName) || (picture && user.photoURL !== picture))) {
+      if (customName) user.name = customName;
+      if (picture) user.photoURL = picture;
       await user.save();
     }
 

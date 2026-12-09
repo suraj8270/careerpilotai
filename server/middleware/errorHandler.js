@@ -5,7 +5,13 @@ export const notFoundHandler = (req, res, next) => {
 };
 
 export const errorHandler = (err, req, res, next) => {
-  const statusCode = res.statusCode && res.statusCode !== 200 ? res.statusCode : 500;
+  let statusCode =
+    err.statusCode || err.status || (res.statusCode && res.statusCode !== 200 ? res.statusCode : 500);
+
+  if (err.name === 'ValidationError' || err.name === 'CastError') {
+    statusCode = 400;
+  }
+
   res.status(statusCode).json({
     success: false,
     message: err.message || 'Internal Server Error',

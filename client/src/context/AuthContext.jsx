@@ -1,4 +1,6 @@
-import { createContext, useContext, useEffect, useState } from 'react';
+
+import { useEffect, useRef, useState } from 'react';
+
 import {
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
@@ -8,88 +10,127 @@ import {
   updateProfile,
   sendPasswordResetEmail
 } from 'firebase/auth';
+
 import { auth, googleProvider } from '../config/firebase';
 import api from '../services/api';
-
-const AuthContext = createContext(null);
-
-export const useAuth = () => {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
-};
+import { AuthContext } from './useAuth';
 
 export const AuthProvider = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState(null);
   const [dbUser, setDbUser] = useState(null);
   const [loading, setLoading] = useState(true);
+  const pendingNameRef = useRef('');
+  const syncInFlightRef = useRef(null);
 
   const syncWithBackend = async (user, customName = '') => {
     if (!user) {
       setDbUser(null);
       return null;
     }
-    try {
-      const token = await user.getIdToken();
-      const { data } = await api.post(
-        '/auth/sync',
-        { name: customName || user.displayName || '' },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      setDbUser(data.user);
-      return data.user;
-    } catch (error) {
-      console.error('Failed to sync user with backend:', error);
-      return null;
+
+    const resolvedName = customName || pendingNameRef.current || user.displayName || '';
+    if (syncInFlightRef.current) {
+      return syncInFlightRef.current;
     }
+
+    const syncPromise = (async () => {
+      try {
+        const token = await user.getIdToken();
+
+        const { data } = await api.post(
+          '/auth/sync',
+          { name: resolvedName },
+          {
+            headers: {
+              Authorization: `Bearer ${token}`
+            }
+          }
+        );
+
+        if (customName || pendingNameRef.current) {
+          pendingNameRef.current = '';
+        }
+        setDbUser(data.user);
+        return data.user;
+      } catch (error) {
+        console.error('Backend user sync failed:', error.response?.data || error.message);
+        setDbUser(null);
+        return null;
+      } finally {
+        syncInFlightRef.current = null;
+      }
+    })();
+
+    syncInFlightRef.current = syncPromise;
+    return syncPromise;
   };
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
-      if (user) {
-        await syncWithBackend(user);
-      } else {
-        setDbUser(null);
+
+      try {
+        if (user) {
+          await syncWithBackend(user);
+        } else {
+          setDbUser(null);
+        }
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     });
 
-    return () => unsubscribe();
+    return unsubscribe;
   }, []);
 
   const registerWithEmail = async (name, email, password) => {
-    const result = await createUserWithEmailAndPassword(auth, email, password);
-    await updateProfile(result.user, { displayName: name });
-    await syncWithBackend(result.user, name);
-    return result.user;
+    pendingNameRef.current = name.trim();
+    try {
+      const result = await createUserWithEmailAndPassword(auth, email, password);
+
+      await updateProfile(result.user, {
+        displayName: name.trim()
+      });
+
+      setFirebaseUser(result.user);
+      await syncWithBackend(result.user, name.trim());
+
+      return result.user;
+    } catch (err) {
+      pendingNameRef.current = '';
+      throw err;
+    }
   };
 
   const loginWithEmail = async (email, password) => {
     const result = await signInWithEmailAndPassword(auth, email, password);
+    setFirebaseUser(result.user);
     await syncWithBackend(result.user);
     return result.user;
   };
 
   const loginWithGoogle = async () => {
     const result = await signInWithPopup(auth, googleProvider);
+    setFirebaseUser(result.user);
     await syncWithBackend(result.user);
     return result.user;
   };
 
-  const resetPassword = (email) => sendPasswordResetEmail(auth, email);
+  const resetPassword = (email) => {
+    return sendPasswordResetEmail(auth, email);
+  };
 
   const logout = async () => {
     await signOut(auth);
+    setFirebaseUser(null);
     setDbUser(null);
   };
 
   const refreshProfile = async () => {
     if (firebaseUser) {
-      await syncWithBackend(firebaseUser);
+      return syncWithBackend(firebaseUser);
     }
+    return null;
   };
 
   return (

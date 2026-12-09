@@ -10,12 +10,13 @@ import {
   History
 } from 'lucide-react';
 import AppLayout from '../components/AppLayout';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import api from '../services/api';
 
 export default function MockInterview() {
   const { dbUser } = useAuth();
-  const [roleTitle, setRoleTitle] = useState(dbUser?.targetRole || 'Full-Stack Developer');
+  const [customRoleTitle, setCustomRoleTitle] = useState(null);
+  const roleTitle = customRoleTitle ?? (dbUser?.targetRole || 'Full-Stack Developer');
   const [interviewType, setInterviewType] = useState('Technical');
   const [sessionId, setSessionId] = useState(null);
   const [history, setHistory] = useState([]);
@@ -34,7 +35,7 @@ export default function MockInterview() {
 
   const recognitionRef = useRef(null);
 
-  const loadHistory = async () => {
+  const refreshHistory = async () => {
     try {
       const { data } = await api.get('/ai/interview/history');
       if (data.sessions) setHistory(data.sessions);
@@ -44,8 +45,37 @@ export default function MockInterview() {
   };
 
   useEffect(() => {
-    loadHistory();
+    let cancelled = false;
+    const fetchInitialHistory = async () => {
+      try {
+        const { data } = await api.get('/ai/interview/history');
+        if (!cancelled && data.sessions) {
+          setHistory(data.sessions);
+        }
+      } catch (err) {
+        console.error('Failed to fetch interview history:', err);
+      }
+    };
+    fetchInitialHistory();
+
+    return () => {
+      cancelled = true;
+      recognitionRef.current?.stop();
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
   }, []);
+
+  const resetSession = () => {
+    setSessionId(null);
+    setPreviousQuestions([]);
+    setLastRoundContext(null);
+    setCurrentQuestion(null);
+    setEvaluation(null);
+    setUserAnswer('');
+    setShowHint(false);
+  };
 
   const speakQuestion = (text) => {
     if (!('speechSynthesis' in window)) return;
@@ -117,6 +147,10 @@ export default function MockInterview() {
   const handleSubmitAnswer = async (e) => {
     e.preventDefault();
     if (!currentQuestion) return;
+    if (userAnswer.trim().length < 10) {
+      setError('Please provide a substantive answer (at least 10 characters).');
+      return;
+    }
     if (listening && recognitionRef.current) {
       recognitionRef.current.stop();
       setListening(false);
@@ -142,7 +176,7 @@ export default function MockInterview() {
         userAnswer,
         score: data.evaluation.score
       });
-      loadHistory();
+      refreshHistory();
     } catch (err) {
       setError(err.response?.data?.message || 'Failed to evaluate answer.');
     } finally {
@@ -170,7 +204,10 @@ export default function MockInterview() {
               <input
                 type="text"
                 value={roleTitle}
-                onChange={(e) => setRoleTitle(e.target.value)}
+                onChange={(e) => {
+                  setCustomRoleTitle(e.target.value);
+                  if (sessionId) resetSession();
+                }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#14213D]/70 border border-[#F4EDE0]/20 text-[#F4EDE0] text-sm focus:outline-none focus:border-[#FF6B5B]"
               />
             </div>
@@ -179,7 +216,10 @@ export default function MockInterview() {
               <label className="block text-xs text-[#F4EDE0]/75 mb-1.5">Interview Round</label>
               <select
                 value={interviewType}
-                onChange={(e) => setInterviewType(e.target.value)}
+                onChange={(e) => {
+                  setInterviewType(e.target.value);
+                  if (sessionId) resetSession();
+                }}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-[#14213D]/70 border border-[#F4EDE0]/20 text-[#F4EDE0] text-sm focus:outline-none focus:border-[#FF6B5B]"
               >
                 <option>Technical</option>

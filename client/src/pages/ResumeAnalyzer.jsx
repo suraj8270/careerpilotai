@@ -3,14 +3,15 @@ import { UploadCloud, FileText, Sparkles, CheckCircle2, AlertTriangle, Plus } fr
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import AppLayout from '../components/AppLayout';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import api from '../services/api';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 export default function ResumeAnalyzer() {
   const { dbUser } = useAuth();
-  const [targetRole, setTargetRole] = useState(dbUser?.targetRole || '');
+  const [customTargetRole, setCustomTargetRole] = useState(null);
+  const targetRole = customTargetRole ?? (dbUser?.targetRole || '');
   const [resumeText, setResumeText] = useState('');
   const [fileName, setFileName] = useState('');
   const [parsingPdf, setParsingPdf] = useState(false);
@@ -20,7 +21,9 @@ export default function ResumeAnalyzer() {
 
   const handlePdfUpload = async (file) => {
     if (!file) return;
-    if (file.type !== 'application/pdf') {
+    const isPdf =
+      file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
       setError('Please upload a valid .pdf file (or paste your resume text below).');
       return;
     }
@@ -57,6 +60,10 @@ export default function ResumeAnalyzer() {
   const handleAnalyze = async (e) => {
     e.preventDefault();
     setError('');
+    if (resumeText.trim().length < 50) {
+      setError('Please provide at least 50 characters of resume text for review.');
+      return;
+    }
     setLoading(true);
     try {
       const { data } = await api.post('/ai/resume-review', {
@@ -110,7 +117,7 @@ export default function ResumeAnalyzer() {
             <input
               type="text"
               value={targetRole}
-              onChange={(e) => setTargetRole(e.target.value)}
+              onChange={(e) => setCustomTargetRole(e.target.value)}
               placeholder="e.g. Full-Stack Software Engineer Intern"
               className="w-full px-4 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-white text-sm focus:outline-none focus:border-violet-500"
             />

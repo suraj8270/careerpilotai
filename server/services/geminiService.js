@@ -12,6 +12,34 @@ const MODELS_FALLBACK = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const isFallbackEligibleError = (err) => {
+  const status = err?.status || err?.code;
+  const msg = String(err?.message || '');
+  return (
+    status === 503 ||
+    status === 429 ||
+    status === 404 ||
+    msg.includes('503') ||
+    msg.includes('429') ||
+    msg.includes('404') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('NOT_FOUND') ||
+    msg.includes('high demand')
+  );
+};
+
+const parseJsonResponse = (text) => {
+  if (!text || typeof text !== 'string') {
+    throw new Error('Gemini returned an empty response.');
+  }
+  const cleaned = text
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  return JSON.parse(cleaned);
+};
+
 const generateWithRetry = async (ai, { contents, config }) => {
   let lastError;
 
@@ -27,15 +55,12 @@ const generateWithRetry = async (ai, { contents, config }) => {
       } catch (err) {
         lastError = err;
         const status = err?.status || err?.code;
-        const isTransient =
-          status === 503 ||
-          status === 429 ||
-          String(err?.message || '').includes('503') ||
-          String(err?.message || '').includes('UNAVAILABLE') ||
-          String(err?.message || '').includes('high demand');
-
-        if (!isTransient) {
+        if (!isFallbackEligibleError(err)) {
           throw err;
+        }
+        // Skip retrying the same unavailable model on 404; fall through to next model
+        if (status === 404 || String(err?.message || '').includes('NOT_FOUND')) {
+          break;
         }
         await sleep(800 * attempt);
       }
@@ -105,7 +130,7 @@ Rules:
     }
   });
 
-  return JSON.parse(text);
+  return parseJsonResponse(text);
 };
 
 const buildMentorPrompt = ({ userProfile, latestAnalysis, messages }) => {
@@ -125,6 +150,7 @@ Response length rules (STRICT):
 `;
 
   const conversationHistory = messages
+    .filter((m) => m && typeof m.content === 'string' && m.content.trim().length > 0)
     .slice(-8)
     .map((m) => `${m.role === 'user' ? 'Student' : 'Mentor'}: ${m.content}`)
     .join('\n\n');
@@ -167,13 +193,7 @@ export const streamCareerMentor = async ({ userProfile, latestAnalysis, messages
       }
       return;
     } catch (err) {
-      const status = err?.status || err?.code;
-      const isTransient =
-        status === 503 ||
-        status === 429 ||
-        String(err?.message || '').includes('503') ||
-        String(err?.message || '').includes('UNAVAILABLE');
-      if (!isTransient) throw err;
+      if (!isFallbackEligibleError(err)) throw err;
     }
   }
 
@@ -216,7 +236,7 @@ Return ONLY valid JSON matching this exact structure:
     }
   });
 
-  return JSON.parse(text);
+  return parseJsonResponse(text);
 };
 
 export const analyzeJobDescription = async ({ userProfile, jobTitle, companyName, jobDescription }) => {
@@ -261,7 +281,7 @@ Return ONLY valid JSON matching this exact structure:
     }
   });
 
-  return JSON.parse(text);
+  return parseJsonResponse(text);
 };
 
 export const generateInterviewQuestion = async ({
@@ -301,7 +321,7 @@ Return ONLY valid JSON:
     }
   });
 
-  return JSON.parse(text);
+  return parseJsonResponse(text);
 };
 
 export const evaluateInterviewAnswer = async ({
@@ -336,5 +356,43 @@ Evaluate fairly and constructively. Return ONLY valid JSON:
     }
   });
 
-  return JSON.parse(text);
+  return parseJsonResponse(text);
+};
+
+export const generateResumeContent = async ({ type, userProfile, targetRole, draftText }) => {
+  const ai = getClient();
+
+  const prompt = type === 'summary'
+    ? `You are an elite ATS resume writer. Write a compelling, 3-sentence professional summary for a student/candidate.
+Target Role: "${targetRole || userProfile.targetRole || 'Software Engineer'}"
+Degree: "${userProfile.education?.degree || 'Computer Science'}" in "${userProfile.education?.branch || 'Engineering'}"
+Skills: ${userProfile.skills?.map((s) => s.name).join(', ') || 'JavaScript, React, Node.js'}
+Draft/Goal: "${draftText || userProfile.careerGoal || 'Seeking a software engineering role'}"
+
+Return ONLY valid JSON:
+{
+  "summary": "3-sentence impact-driven summary tailored for ATS."
+}`
+    : `You are an elite ATS resume writer. Convert the following project or work experience bullet points into 3 high-impact XYZ-formula bullets (Accomplished X, measured by Y, by doing Z).
+Target Role: "${targetRole || userProfile.targetRole || 'Software Engineer'}"
+Input Description/Bullets: "${draftText}"
+
+Return ONLY valid JSON:
+{
+  "bullets": [
+    "High-impact bullet point 1 with metrics and action verbs",
+    "High-impact bullet point 2 with technical depth",
+    "High-impact bullet point 3 with results"
+  ]
+}`;
+
+  const text = await generateWithRetry(ai, {
+    contents: prompt,
+    config: {
+      responseMimeType: 'application/json',
+      temperature: 0.4
+    }
+  });
+
+  return parseJsonResponse(text);
 };

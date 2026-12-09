@@ -10,10 +10,15 @@ import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 
 const app = express();
 
+const allowedOrigins = [
+  'http://localhost:5173',
+  process.env.CLIENT_URL
+].filter(Boolean);
+
 app.use(helmet());
 app.use(
   cors({
-    origin: process.env.CLIENT_URL || 'http://localhost:5173',
+    origin: allowedOrigins,
     credentials: true
   })
 );
@@ -29,6 +34,14 @@ app.use('/api', apiLimiter);
 
 app.use(express.json({ limit: '2mb' }));
 app.use(express.urlencoded({ extended: true }));
+
+app.get('/', (req, res) => {
+  res.json({ message: 'CareerPilot AI server is running!' });
+});
+
+app.get('/health', (req, res) => {
+  res.json({ status: 'OK' });
+});
 
 app.use('/api', healthRoutes);
 app.use('/api/auth', authRoutes);
